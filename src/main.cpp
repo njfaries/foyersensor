@@ -65,7 +65,7 @@ const char *stateName(int s);
 // ---------- User settings ----------
 
 // Set to true to print live sensor values and trigger states.
-const bool DEBUG_OUTPUT = true;
+const bool DEBUG_OUTPUT = false;
 
 // How often a debug line is printed, in milliseconds.
 const unsigned long DEBUG_INTERVAL_MS = 200;

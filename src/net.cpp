@@ -8,6 +8,7 @@
 #include "secrets.h"
 
 static const unsigned long WIFI_RETRY_MS = 10000;
+static const unsigned long WIFI_LOG_MS = 5000;
 static const int QUEUE_LENGTH = 8;
 static const uint16_t HTTP_TIMEOUT_MS = 3000;
 
@@ -129,14 +130,23 @@ static void handleStatus() {
   server.send(200, "application/json", json);
 }
 
+void onWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+  if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    Serial.printf("Disconnect reason: %d\n", info.wifi_sta_disconnected.reason);
+  }
+}
+
 void netBegin() {
   queue = xQueueCreate(QUEUE_LENGTH, sizeof(Message));
   xTaskCreate(senderTask, "ntfy", 8192, nullptr, 1, nullptr);
 
+  WiFi.persistent(false);
+  WiFi.onEvent(onWiFiEvent);
+  WiFi.disconnect(true, true);
   WiFi.mode(WIFI_STA);
   WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE, INADDR_NONE);
   WiFi.setHostname(DEVICE_HOSTNAME);
-  WiFi.setAutoReconnect(true);
+  // WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   lastWifiAttempt = millis();
 
@@ -161,8 +171,15 @@ void netLoop() {
   }
   wasConnected = connected;
 
+  static unsigned long lastLog = 0;
+  if (!connected && millis() - lastLog >= WIFI_LOG_MS) {
+    lastLog = millis();
+    Serial.printf("WiFi not connected: Status %d\n", (int)WiFi.status());
+  }
+
   if (!connected && millis() - lastWifiAttempt >= WIFI_RETRY_MS) {
     lastWifiAttempt = millis();
+    Serial.println("Attempting reconnection...");
     WiFi.disconnect();
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   }
