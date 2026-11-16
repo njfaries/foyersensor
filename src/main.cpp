@@ -103,7 +103,7 @@ const unsigned long DEBOUNCE_MS = 100;
 
 // Time window after the low sensor triggers. If the high sensor
 // also triggers within this window, treat the event as a human.
-const unsigned long HUMAN_WINDOW_MS = 3000;
+const unsigned long HUMAN_WINDOW_MS = 5000;
 
 // Maximum time the buzzer is allowed to sound on its own, if
 // nobody presses the button. Set in milliseconds.
@@ -112,7 +112,7 @@ const unsigned long ALARM_TIMEOUT_MS = 1UL * 60UL * 1000UL;
 
 // Cooldown after an alarm ends, before a new event can start.
 // This stops the same crossing from re-triggering immediately.
-const unsigned long COOLDOWN_MS = 10000;
+const unsigned long COOLDOWN_MS = 30000;
 
 // ---------- State machine ----------
 
