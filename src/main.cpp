@@ -112,7 +112,7 @@ const unsigned long ALARM_TIMEOUT_MS = 1UL * 60UL * 1000UL;
 
 // Cooldown after an alarm ends, before a new event can start.
 // This stops the same crossing from re-triggering immediately.
-const unsigned long COOLDOWN_MS = 30000;
+const unsigned long COOLDOWN_MS = 60000;
 
 // ---------- State machine ----------
 
