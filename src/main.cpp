@@ -93,6 +93,10 @@ const int BUTTON_PIN = 27;
 // the beam. Measure your actual hallway width and adjust.
 const int TRIGGER_DISTANCE_CM = 90;
 
+// High sensor doesn't need to go all the way across, and winter coats
+// cause shorter resting scan distance.
+const int HI_TRIGGER_DISTANCE_CM = 60;
+
 // A sensor reading older than this is treated as missing, so a
 // stuck value cannot keep a trigger active.
 const unsigned long STALE_MS = 500;
@@ -264,7 +268,8 @@ void loop() {
   bool highFresh = (highDist >= 0) && (now - highLastFrame <= STALE_MS);
 
   bool lowRawNow = lowFresh && lowDist > 0 && lowDist < TRIGGER_DISTANCE_CM;
-  bool highRawNow = highFresh && highDist > 0 && highDist < TRIGGER_DISTANCE_CM;
+  bool highRawNow =
+      highFresh && highDist > 0 && highDist < HI_TRIGGER_DISTANCE_CM;
 
   lowConfirmed = updateDebounce(lowRawNow, lowRawTriggered, lowTriggerStart);
   highConfirmed =
