@@ -109,7 +109,7 @@ const unsigned long ALARM_TIMEOUT_MS = 1UL * 60UL * 1000UL;
 
 // Cooldown after an alarm ends, before a new event can start.
 // This stops the same crossing from re-triggering immediately.
-const unsigned long COOLDOWN_MS = 60000;
+const unsigned long COOLDOWN_MS = 30000;
 
 // ---------- State machine ----------
 
@@ -228,8 +228,7 @@ void setup() {
     Serial.print("Debug output ON. Trigger distance: ");
     Serial.print(TRIGGER_DISTANCE_CM);
     Serial.println(" cm");
-    Serial.println(
-        "Format: [state] LOW dist/trig  HIGH dist/trig  frame age");
+    Serial.println("Format: [state] LOW dist/trig  HIGH dist/trig  frame age");
     Serial.println("trig: T = confirmed, t = raw only, . = clear");
   }
 }
@@ -288,6 +287,11 @@ void loop() {
       state = WAIT_FOR_HIGH;
       stateStartTime = now;
       Serial.println("Low sensor triggered. Watching for high sensor...");
+    }
+    if (highConfirmed) {
+      state = COOLDOWN;
+      stateStartTime = now;
+      Serial.println("High sensor triggered. Going to cooldown");
     }
     break;
 
@@ -374,8 +378,8 @@ void recordLog(unsigned long now) {
   if (highDist >= 0 && now - highLastFrame <= STALE_MS)
     flags |= LOG_HIGH_FRESH;
 
-  logRecord({(uint32_t)now, (int16_t)lowDist, (int16_t)highDist,
-             (uint8_t)state, flags});
+  logRecord({(uint32_t)now, (int16_t)lowDist, (int16_t)highDist, (uint8_t)state,
+             flags});
 }
 
 // ---------- Debug output ----------
@@ -418,9 +422,8 @@ void printDebug(unsigned long now) {
   char line[128];
   snprintf(line, sizeof(line),
            "[%s] LOW %scm/%c  HIGH %scm/%c  age L%lums H%lums%s%s",
-           stateName(state), lowText, lowFlag, highText, highFlag,
-           lowAge, highAge,
-           (lowDist >= 0 && lowAge > STALE_MS) ? "  LOW STALE" : "",
+           stateName(state), lowText, lowFlag, highText, highFlag, lowAge,
+           highAge, (lowDist >= 0 && lowAge > STALE_MS) ? "  LOW STALE" : "",
            (highDist >= 0 && highAge > STALE_MS) ? "  HIGH STALE" : "");
   Serial.println(line);
 }
