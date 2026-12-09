@@ -4,8 +4,8 @@
   Purpose: Tell the difference between a cat and a human in a hallway,
   using two TF-Luna sensors in UART mode. If only the low sensor
   triggers, and the high sensor stays clear, treat it as a cat and
-  sound the buzzer. The buzzer keeps sounding until someone presses
-  the silence button, or until a maximum time limit passes on its own.
+  sound the buzzer. The buzzer keeps sounding until the high sensor
+  sees a human, a network reset arrives, or a maximum time limit passes.
 
   Sensor placement:
   - LOW sensor: mounted about 15-20 cm above the floor, aimed straight
@@ -26,17 +26,12 @@
     buzzer - terminal -> GND
     a snubber resistor (470 ohm to 1 kohm) across the buzzer terminals
 
-  Silence button:
-    One leg -> ESP32 GPIO (BUTTON_PIN below)
-    Other leg -> GND
-    No external resistor needed. The code turns on the ESP32's
-    internal pull-up resistor, so the pin reads HIGH normally and
-    LOW when the button is pressed.
-
   Network:
     Copy include/secrets.h.example to include/secrets.h and set the
     Wi-Fi and ntfy values. On a cat alarm the ESP32 posts to the ntfy
-    topic, with a "Reset alarm" button. Network control:
+    topic, with a "Reset alarm" button. 10 seconds later it uploads a CSV log of
+    sensor readings and states, from 1 minute before the alarm to 10
+    seconds after it. Network control:
       POST http://<esp32>/reset   silence the alarm, return to watching
       GET  http://<esp32>/status  JSON state
 
@@ -48,6 +43,7 @@
 #include <Arduino.h>
 #include <HardwareSerial.h>
 
+#include "eventlog.h"
 #include "net.h"
 
 // A regular .cpp file, unlike a .ino file, does not get automatic
@@ -60,6 +56,7 @@ bool updateDebounce(bool rawTriggeredNow, bool &rawTriggered,
 void startAlarm();
 void stopAlarm();
 void printDebug(unsigned long now);
+void recordLog(unsigned long now);
 const char *stateName(int s);
 
 // ---------- User settings ----------
@@ -84,10 +81,6 @@ const int HIGH_TX_PIN = 5;
 // Output pin that drives the buzzer directly.
 const int DETERRENT_PIN = 25;
 
-// Silence button input pin. Uses the ESP32's internal pull-up,
-// so the button just needs to short this pin to GND when pressed.
-const int BUTTON_PIN = 27;
-
 // Distance threshold, in cm. Set this a bit less than your hallway
 // width. A reading below this value means something is breaking
 // the beam. Measure your actual hallway width and adjust.
@@ -101,7 +94,7 @@ const int HI_TRIGGER_DISTANCE_CM = 60;
 // stuck value cannot keep a trigger active.
 const unsigned long STALE_MS = 500;
 
-// Debounce time for the sensors and the button. A reading must be
+// Debounce time for the sensors. A reading must be
 // steady for this long before it counts as real.
 const unsigned long DEBOUNCE_MS = 100;
 
@@ -110,7 +103,7 @@ const unsigned long DEBOUNCE_MS = 100;
 const unsigned long HUMAN_WINDOW_MS = 5000;
 
 // Maximum time the buzzer is allowed to sound on its own, if
-// nobody presses the button. Set in milliseconds.
+// nothing else stops it. Set in milliseconds.
 // Example below: 1 minutes.
 const unsigned long ALARM_TIMEOUT_MS = 1UL * 60UL * 1000UL;
 
@@ -123,7 +116,7 @@ const unsigned long COOLDOWN_MS = 60000;
 enum State {
   IDLE,          // waiting for the low sensor to trigger
   WAIT_FOR_HIGH, // low sensor triggered, watching high sensor for a human
-  ALARM,         // buzzer sounding, waiting for button press or timeout
+  ALARM,         // buzzer sounding, waiting for a human or timeout
   COOLDOWN       // just finished an event, waiting before watching again
 };
 
@@ -147,10 +140,9 @@ bool highRawTriggered = false;
 unsigned long highTriggerStart = 0;
 bool highConfirmed = false;
 
-// Debounce tracking for the button
-bool buttonRawTriggered = false;
-unsigned long buttonTriggerStart = 0;
-bool buttonConfirmed = false;
+// Set when an alarm starts, until its log is sent.
+bool logPending = false;
+unsigned long logAlarmTime = 0;
 
 // Debug print timing
 unsigned long lastDebugTime = 0;
@@ -229,10 +221,6 @@ void setup() {
   pinMode(DETERRENT_PIN, OUTPUT);
   digitalWrite(DETERRENT_PIN, LOW);
 
-  // INPUT_PULLUP turns on the ESP32's own internal pull-up resistor,
-  // so no external resistor is needed for the button.
-  pinMode(BUTTON_PIN, INPUT_PULLUP);
-
   netBegin();
 
   Serial.println("Cat detector starting up.");
@@ -241,7 +229,7 @@ void setup() {
     Serial.print(TRIGGER_DISTANCE_CM);
     Serial.println(" cm");
     Serial.println(
-        "Format: [state] LOW dist/trig  HIGH dist/trig  BTN  frame age");
+        "Format: [state] LOW dist/trig  HIGH dist/trig  frame age");
     Serial.println("trig: T = confirmed, t = raw only, . = clear");
   }
 }
@@ -274,11 +262,6 @@ void loop() {
   lowConfirmed = updateDebounce(lowRawNow, lowRawTriggered, lowTriggerStart);
   highConfirmed =
       updateDebounce(highRawNow, highRawTriggered, highTriggerStart);
-
-  // The button reads LOW when pressed, because of the pull-up.
-  bool buttonRawNow = (digitalRead(BUTTON_PIN) == LOW);
-  buttonConfirmed =
-      updateDebounce(buttonRawNow, buttonRawTriggered, buttonTriggerStart);
 
   netLoop();
 
@@ -334,7 +317,7 @@ void loop() {
       state = COOLDOWN;
       stateStartTime = now;
     } else if (now - stateStartTime >= ALARM_TIMEOUT_MS) {
-      Serial.println("Alarm timed out with no button press. Silencing alarm.");
+      Serial.println("Alarm timed out. Silencing alarm.");
       stopAlarm();
       netNotify("Alarm timed out", "Alarm stopped by its time limit.", 3,
                 "hourglass", false);
@@ -350,6 +333,19 @@ void loop() {
     break;
   }
 
+  // Record after the state machine, so the entry shows the new state.
+  recordLog(now);
+  if (state == ALARM && prevState != ALARM) {
+    logPending = true;
+    logAlarmTime = now;
+  }
+  // Send once the time after the alarm has been recorded, even if the
+  // alarm has already stopped.
+  if (logPending && now - logAlarmTime >= LOG_AFTER_MS) {
+    logPending = false;
+    netSendLog(logAlarmTime, now, stateName);
+  }
+
   if (state != prevState || now - lastStatusTime >= 1000) {
     lastStatusTime = now;
     netSetStatus(stateName(state), state == ALARM);
@@ -359,6 +355,27 @@ void loop() {
     lastDebugTime = now;
     printDebug(now);
   }
+}
+
+// ---------- Event log ----------
+
+void recordLog(unsigned long now) {
+  uint8_t flags = 0;
+  if (lowRawTriggered)
+    flags |= LOG_LOW_RAW;
+  if (lowConfirmed)
+    flags |= LOG_LOW_CONFIRMED;
+  if (lowDist >= 0 && now - lowLastFrame <= STALE_MS)
+    flags |= LOG_LOW_FRESH;
+  if (highRawTriggered)
+    flags |= LOG_HIGH_RAW;
+  if (highConfirmed)
+    flags |= LOG_HIGH_CONFIRMED;
+  if (highDist >= 0 && now - highLastFrame <= STALE_MS)
+    flags |= LOG_HIGH_FRESH;
+
+  logRecord({(uint32_t)now, (int16_t)lowDist, (int16_t)highDist,
+             (uint8_t)state, flags});
 }
 
 // ---------- Debug output ----------
@@ -379,7 +396,7 @@ const char *stateName(int s) {
 }
 
 // Prints one line with the state, both distances, trigger flags,
-// button state, and the age of the last frame from each sensor.
+// and the age of the last frame from each sensor.
 void printDebug(unsigned long now) {
   char lowText[8];
   char highText[8];
@@ -400,9 +417,9 @@ void printDebug(unsigned long now) {
 
   char line[128];
   snprintf(line, sizeof(line),
-           "[%s] LOW %scm/%c  HIGH %scm/%c  BTN %s  age L%lums H%lums%s%s",
+           "[%s] LOW %scm/%c  HIGH %scm/%c  age L%lums H%lums%s%s",
            stateName(state), lowText, lowFlag, highText, highFlag,
-           (digitalRead(BUTTON_PIN) == LOW) ? "ON" : "off", lowAge, highAge,
+           lowAge, highAge,
            (lowDist >= 0 && lowAge > STALE_MS) ? "  LOW STALE" : "",
            (highDist >= 0 && highAge > STALE_MS) ? "  HIGH STALE" : "");
   Serial.println(line);

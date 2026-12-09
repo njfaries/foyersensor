@@ -113,6 +113,8 @@ pio run -t upload -t monitor
 platformio.ini      PlatformIO project settings
 src/main.cpp        Main sketch: sensors, state machine, buzzer
 src/net.cpp         Wi-Fi, HTTP endpoints, ntfy alerts
+src/eventlog.cpp    Rolling log of readings and states
+include/eventlog.h  Log header and settings
 include/net.h       Network header
 include/secrets.h   Your Wi-Fi and ntfy values (not in git)
 include/secrets.h.example   Template for secrets.h
@@ -123,9 +125,14 @@ include/secrets.h.example   Template for secrets.h
 - Low sensor (cat height): ESP32 pins 16 (RX) and 17 (TX)
 - High sensor (human height): ESP32 pins 4 (RX) and 5 (TX)
 - Buzzer: ESP32 GPIO 25
-- Silence button: ESP32 GPIO 27 (uses internal pull-up)
 
 See the comment block at the top of `src/main.cpp` for full wiring details.
+
+## Alarm log
+
+10 seconds after the alarm starts, the ESP32 sends `foyer-log.csv` to the ntfy topic. It holds the minute before the alarm and the 10 seconds after it: distances, trigger flags, and state. In the `seconds` column, 0 is the start of the alarm. A row is written every 100 ms, and at once when a flag or state changes.
+
+The ntfy server must have attachments enabled (`base-url` and `attachment-cache-dir`). ntfy deletes attachments after 3 hours by default. Set `attachment-expiry-duration` on the server to keep them longer.
 
 ## Network control
 

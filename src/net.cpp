@@ -18,6 +18,11 @@ struct Message {
   char tags[48];
   int priority;
   bool withResetAction;
+  // Set only for a log upload. The sender task frees it.
+  LogEntry *log;
+  size_t logCount;
+  uint32_t alarmTime;
+  const char *(*stateNames)(int);
 };
 
 static WebServer server(80);
@@ -45,7 +50,7 @@ bool netResetRequested() {
 
 void netNotify(const char *title, const char *message, int priority,
                const char *tags, bool withResetAction) {
-  Message m;
+  Message m = {};
   strlcpy(m.title, title, sizeof(m.title));
   strlcpy(m.body, message, sizeof(m.body));
   strlcpy(m.tags, tags, sizeof(m.tags));
@@ -54,6 +59,48 @@ void netNotify(const char *title, const char *message, int priority,
   if (xQueueSend(queue, &m, 0) != pdTRUE) {
     Serial.println("ntfy queue full. Message dropped.");
   }
+}
+
+void netSendLog(uint32_t alarmTime, uint32_t now,
+                const char *(*stateNames)(int)) {
+  Message m = {};
+  m.log = (LogEntry *)malloc(LOG_CAPACITY * sizeof(LogEntry));
+  if (m.log == nullptr) {
+    Serial.println("Log upload: out of memory.");
+    return;
+  }
+  // Copy now, so later readings do not overwrite the alarm window.
+  m.logCount = logSnapshot(m.log, now);
+  m.alarmTime = alarmTime;
+  m.stateNames = stateNames;
+  strlcpy(m.title, "Foyer sensor log", sizeof(m.title));
+  strlcpy(m.tags, "page_facing_up", sizeof(m.tags));
+  m.priority = 2;
+  if (xQueueSend(queue, &m, 0) != pdTRUE) {
+    Serial.println("ntfy queue full. Log dropped.");
+    free(m.log);
+  }
+}
+
+// One row per entry. seconds is relative to the start of the alarm,
+// negative before it and positive after.
+static String buildCsv(const Message &m) {
+  String csv;
+  csv.reserve(64 + m.logCount * 40);
+  csv = "seconds,state,low_cm,low_raw,low_confirmed,low_fresh,"
+        "high_cm,high_raw,high_confirmed,high_fresh\n";
+  for (size_t i = 0; i < m.logCount; i++) {
+    const LogEntry &e = m.log[i];
+    auto flag = [&e](uint8_t mask) { return (e.flags & mask) ? 1 : 0; };
+    char row[80];
+    snprintf(row, sizeof(row), "%.3f,%s,%d,%d,%d,%d,%d,%d,%d,%d\n",
+             (int32_t)(e.ms - m.alarmTime) / 1000.0, m.stateNames(e.state),
+             e.lowDist, flag(LOG_LOW_RAW), flag(LOG_LOW_CONFIRMED),
+             flag(LOG_LOW_FRESH), e.highDist, flag(LOG_HIGH_RAW),
+             flag(LOG_HIGH_CONFIRMED), flag(LOG_HIGH_FRESH));
+    csv += row;
+  }
+  return csv;
 }
 
 // Sends one message to ntfy. Runs in the sender task only.
@@ -82,7 +129,14 @@ static void sendMessage(const Message &m) {
     http.addHeader("Actions", action);
   }
 
-  int code = http.POST(m.body);
+  int code;
+  if (m.log != nullptr) {
+    // A PUT with a Filename header makes ntfy store an attachment.
+    http.addHeader("Filename", "foyer-log.csv");
+    code = http.PUT(buildCsv(m));
+  } else {
+    code = http.POST(m.body);
+  }
   Serial.printf("ntfy: HTTP %d\n", code);
   http.end();
 }
@@ -92,6 +146,7 @@ static void senderTask(void *) {
   for (;;) {
     if (xQueueReceive(queue, &m, portMAX_DELAY) == pdTRUE) {
       sendMessage(m);
+      free(m.log); // null for ordinary messages
     }
   }
 }
