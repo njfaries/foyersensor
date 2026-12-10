@@ -2,6 +2,19 @@
 
 This project runs on an ESP32. It uses two TF-Luna distance sensors to tell a cat from a human in a hallway. When a cat is detected, a buzzer sounds and an ntfy alert is sent.
 
+## How it works
+
+The state machine in `src/main.cpp` has four states:
+
+| State | Meaning | Moves on when |
+| --- | --- | --- |
+| `IDLE` | Watching both sensors | Low sensor triggers: go to `WAIT_FOR_HIGH`. High sensor triggers: go to `COOLDOWN`. |
+| `WAIT_FOR_HIGH` | Low sensor tripped, checking for a human | High sensor triggers within 5 s: human, go to `COOLDOWN`. No trigger in 5 s: cat, go to `ALARM`. |
+| `ALARM` | Buzzer on, ntfy alert sent | High sensor triggers, a network reset arrives, or the time limit passes: go to `COOLDOWN`. |
+| `COOLDOWN` | Sensors ignored for 1 minute | Time passes: go back to `IDLE`. |
+
+The high sensor tripping while `IDLE` goes to `COOLDOWN` because a person can walk past the high sensor first, and then their trailing foot trips the low sensor. Without this, that looked like a cat: the low sensor fired with no high trigger after it. The alarm log helps tell these cases apart.
+
 ## Requirements
 
 - PlatformIO Core (`pio` command) or the PlatformIO IDE extension for VS Code
@@ -130,7 +143,7 @@ See the comment block at the top of `src/main.cpp` for full wiring details.
 
 ## Alarm log
 
-10 seconds after the alarm starts, the ESP32 sends `foyer-log.csv` to the ntfy topic. It holds the minute before the alarm and the 10 seconds after it: distances, trigger flags, and state. In the `seconds` column, 0 is the start of the alarm. A row is written every 100 ms, and at once when a flag or state changes.
+10 seconds after the alarm starts, the ESP32 sends `foyer-log.csv` to the ntfy topic. It holds the minute before the alarm and the 10 seconds after it: distances, trigger flags, and state. Use it to check whether an alarm was a real cat or a person. In the `seconds` column, 0 is the start of the alarm. A row is written every 100 ms, and at once when a flag or state changes.
 
 The ntfy server must have attachments enabled (`base-url` and `attachment-cache-dir`). ntfy deletes attachments after 3 hours by default. Set `attachment-expiry-duration` on the server to keep them longer.
 

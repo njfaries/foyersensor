@@ -7,6 +7,11 @@
   sound the buzzer. The buzzer keeps sounding until the high sensor
   sees a human, a network reset arrives, or a maximum time limit passes.
 
+  Order matters. A human who walks past the high sensor first can
+  trip the low sensor with a trailing foot a moment later. So a high
+  trigger while idle also starts the cooldown, and the low trigger
+  that follows is ignored.
+
   Sensor placement:
   - LOW sensor: mounted about 15-20 cm above the floor, aimed straight
     across the hallway (wall to wall), at cat-body height.
@@ -114,10 +119,10 @@ const unsigned long COOLDOWN_MS = 30000;
 // ---------- State machine ----------
 
 enum State {
-  IDLE,          // waiting for the low sensor to trigger
+  IDLE,          // waiting for a sensor; low starts a check, high is a human
   WAIT_FOR_HIGH, // low sensor triggered, watching high sensor for a human
   ALARM,         // buzzer sounding, waiting for a human or timeout
-  COOLDOWN       // just finished an event, waiting before watching again
+  COOLDOWN       // event over, or human seen first; ignore sensors for a while
 };
 
 State state = IDLE;
@@ -289,6 +294,8 @@ void loop() {
       Serial.println("Low sensor triggered. Watching for high sensor...");
     }
     if (highConfirmed) {
+      // A human passed the high sensor first. Their trailing foot may
+      // trip the low sensor next, so skip the cat check for now.
       state = COOLDOWN;
       stateStartTime = now;
       Serial.println("High sensor triggered. Going to cooldown");
